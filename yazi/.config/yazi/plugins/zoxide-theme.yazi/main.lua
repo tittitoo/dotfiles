@@ -46,10 +46,16 @@ function M:entry()
 
 	-- zoxide's own `-i` reads _ZO_FZF_OPTS for its embedded fzf picker; SHELL
 	-- is pinned to sh since zoxide shells out internally and fish-specific
-	-- quoting/behavior isn't needed here.
+	-- quoting/behavior isn't needed here. --layout=reverse puts the query
+	-- above the results, matching fzf-theme.yazi and fish's fzf bindings
+	-- (zoxide's own fzf default is the opposite: results above, query at
+	-- the bottom).
 	local child, err = Command("zoxide")
 		:arg({ "query", "-i", "--exclude", tostring(cwd()) })
-		:env("_ZO_FZF_OPTS", is_dark() and MOCHA or LATTE)
+		:env(
+			"_ZO_FZF_OPTS",
+			'--prompt="Zoxide> " --height=80% --layout=reverse --border=rounded ' .. (is_dark() and MOCHA or LATTE)
+		)
 		:env("SHELL", "sh")
 		:stdin(Command.INHERIT)
 		:stdout(Command.PIPED)
