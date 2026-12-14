@@ -18,6 +18,24 @@ on = "<C-s>"
 run = 'shell -- get_sharepoint_link.py %s'
 desc = "Get SharePoint link"
 
+# Override the built-in "z"/"Z" (bundled "fzf"/"zoxide" Lua plugins): they
+# read FZF_DEFAULT_OPTS/_ZO_FZF_OPTS once from yazi's env at launch, so a
+# light/dark switch mid-session leaves their popups on stale colors until
+# yazi restarts. fzf-theme/zoxide-theme re-detect the theme on every press
+# instead. (A `shell --interactive` binding was tried first, but yazi's
+# generic shell action always shows an editable confirm-before-running
+# prompt for interactive commands -- a plugin is the only way to get the
+# built-ins' instant, no-Enter behavior.)
+[[mgr.prepend_keymap]]
+on = "z"
+run = "plugin fzf-theme"
+desc = "Jump to a file/directory via fzf"
+
+[[mgr.prepend_keymap]]
+on = "Z"
+run = "plugin zoxide-theme"
+desc = "Jump to a directory via zoxide"
+
 [[mgr.prepend_keymap]]
 on = "<C-r>"
 run = 'shell -- clean-text-outlook.py %s | pbcopy'
