@@ -172,6 +172,13 @@ visa_note            = "Work visa required (B1/H-1B); allow 8–12 weeks"
 
 [specialist]
 short_haul_countries = ["SG", "CN", "KR", "TW", "ID"]
+# Minimum % gap required between adjacent tiers' onshore/offshore sell prices (Standard ->
+# Premium -> Super), checked and printed by `bid rate --tiers` (added 2026-12-17, after Premium
+# and Super's onshore sell prices were found only ~3% apart -- both individually profitable
+# against real cost, but not visibly differentiated to a client). Flags the gap instead of
+# relying on someone noticing by eye; the fix for a flagged gap is to raise the pricier tier or
+# tighten the cheaper tier's day_rate_usd_max, never to lower the cheaper tier's sell price.
+min_tier_gap_pct = 10
 
 [specialist.fx]
 # Units of each currency per 1 SGD (SGD = 1 as base).

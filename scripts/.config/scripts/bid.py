@@ -2165,6 +2165,53 @@ def rate_cmd(
             row = f"  {t_name.title():<{w_tier}}" + "".join(f"  {vals[c]:>{w_col}}" for c in currencies)
             click.echo(row)
         click.echo()
+
+        # Tier differentiation check -- a client-facing gap between adjacent tiers' sell prices
+        # is a separate concern from each tier's own margin (both can individually be healthy
+        # while sitting too close together, which is exactly what prompted this check: Premium
+        # and Super's onshore sell prices were found ~3% apart, 2026-12-17). Flags the gap rather
+        # than silently trusting it -- see min_tier_gap_pct's own comment for the fix convention
+        # (raise the pricier tier / tighten the cheaper tier's ceiling, never lower the cheaper
+        # tier's sell price to manufacture separation).
+        min_gap_pct = spec.get("min_tier_gap_pct", 10)
+        click.echo(f"TIER DIFFERENTIATION  ·  Onshore / Offshore Sell (USD)  ·  minimum gap {min_gap_pct:g}%")
+        click.echo()
+        w_amt = 10
+        w_gap = 10
+        click.echo(f"  {'Tier':<{w_tier}}  {'Onshore':>{w_amt}}  {'Gap':>{w_gap}}  {'Offshore':>{w_amt}}  {'Gap':>{w_gap}}")
+        click.echo("  " + "─" * (w_tier + 2 + (w_amt + w_gap + 4) * 2))
+        prev_onshore = prev_offshore = None
+        flags: list[str] = []
+        for t_name in tier_names:
+            tier = tiers[t_name]
+            onshore = tier["onshore_sell"]
+            offshore = tier["offshore_sell"]
+
+            def _gap_cell(curr: float, prev: float | None, label: str) -> str:
+                if prev is None:
+                    return "—".rjust(w_gap)
+                gap_pct = (curr - prev) / prev * 100
+                text = f"{gap_pct:+.1f}%"
+                if gap_pct < min_gap_pct:
+                    text += " ⚠"
+                    flags.append(
+                        f"{label}: {t_name.title()} is only {gap_pct:.1f}% above the tier below it "
+                        f"(minimum {min_gap_pct:g}%)"
+                    )
+                return text.rjust(w_gap)
+
+            onshore_gap = _gap_cell(onshore, prev_onshore, "Onshore")
+            offshore_gap = _gap_cell(offshore, prev_offshore, "Offshore")
+            click.echo(
+                f"  {t_name.title():<{w_tier}}  {onshore:>{w_amt},.0f}  {onshore_gap}  "
+                f"{offshore:>{w_amt},.0f}  {offshore_gap}"
+            )
+            prev_onshore, prev_offshore = onshore, offshore
+        click.echo()
+        for f in flags:
+            click.echo(f"⚠  {f}")
+        if flags:
+            click.echo()
         return
 
     if specialist_tier:
