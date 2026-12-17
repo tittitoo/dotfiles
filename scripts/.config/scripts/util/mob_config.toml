@@ -171,7 +171,7 @@ visa_note            = "Work visa required (B1/H-1B); allow 8–12 weeks"
 # for S3 ID, Kongsberg, TMS-DK/Rutter, or any other supplier whose cost feeds one of these tiers.
 
 [specialist]
-short_haul_countries = ["SG", "CN", "KR", "TW"]
+short_haul_countries = ["SG", "CN", "KR", "TW", "ID"]
 
 [specialist.fx]
 # Units of each currency per 1 SGD (SGD = 1 as base).
