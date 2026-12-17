@@ -161,8 +161,14 @@ visa_note            = "Work visa required (B1/H-1B); allow 8–12 weeks"
 # offshore/accommodated rate — their onshore hourly rate understates deployment cost.
 # short_haul_countries: 1 travel day each way from supplier base.
 # All other destinations are treated as long-haul (2+ travel days).
-# Data sources: TMS-DK (DKK ~12,500/day), Rutter (USD 1,850/day),
-#               S3 ID (GBP 2,050–2,772/day), Kongsberg offshore (SGD 4,639–5,101/day).
+#
+# Data sources: see util/specialist-cost-log.md for the full, dated, sourced record (every
+# figure below is traceable to a real supplier rate card or quote attached in hote). Reviewed
+# 2026-12-17 after a real client complaint that Premium/Super onshore sell prices looked too
+# close together (turned out both were healthy — see that log's "Findings" section for the
+# full story, including a corrected offshore/onshore cost ratio for Kongsberg). Review again
+# via the `specialist-rate-review` skill (hote repo) — quarterly, or whenever a new quote lands
+# for S3 ID, Kongsberg, TMS-DK/Rutter, or any other supplier whose cost feeds one of these tiers.
 
 [specialist]
 short_haul_countries = ["SG", "CN", "KR", "TW"]
@@ -189,15 +195,28 @@ mob_short        = 7000
 mob_long         = 10500
 
 [specialist.tiers.premium]
-# S3 ID — offshore × 1.35 vs onshore (matches supplier's own ratio)
+# S3 ID — offshore × 1.35 vs onshore (matches supplier's own ratio). Verified 2026-12-17 against
+# S3 ID's own 2026 Asia rate card: real onshore cost ~2,606 USD, real offshore ~3,523 USD — both
+# comfortably under onshore_sell/offshore_sell below (~21%/~20% margin). See specialist-cost-log.md.
 day_rate_usd_max = 3400
 onshore_sell     = 3200   # USD
 offshore_sell    = 4400   # USD  onshore × 1.35, ceil to 100
 mob_short        = 7000
-mob_long         = 10500
+# mob_long raised 10,500 -> 12,000 (2026-12-17): the real S3 ID round-trip mob/demob cost
+# (~14,870 USD, from their own rate card) left only a ~4.4% margin against the old combined sell
+# (mob_long x2 = 21,000 SGD = ~15,556 USD) -- the one genuinely thin spot found in this review.
+# 12,000 restores ~16% margin (combined sell 24,000 SGD = ~17,778 USD). See specialist-cost-log.md.
+mob_long         = 12000
 
 [specialist.tiers.super]
-# Kongsberg — offshore × 1.86 vs onshore; our × 1.5 clears KM offshore cost by ~24%
+# Kongsberg — our x1.5 offshore multiplier. Verified 2026-12-17 against Kongsberg's own 2023
+# Singapore rate card (most relevant office for APAC jobs; stale -- due for refresh, see
+# specialist-cost-log.md): real onshore cost ~2,561 USD (10hr day: 8hr Normal Time + 2hr
+# Overtime -- their own NT cap is 8hr even though our commercial onshore day is 10hr), real
+# offshore (Accommodated Onboard) ~3,632 USD. Both clear onshore_sell/offshore_sell below
+# (~22%/~27% margin). NOTE: the "offshore x1.86 vs onshore" ratio this comment used to cite was
+# computed with a flat 8hr-onshore multiply (no OT blend) -- the real ratio, computed correctly,
+# is closer to x1.42. Our chosen x1.5 still clears it, just not by as much as previously claimed.
 day_rate_usd_max = 99999
 onshore_sell     = 3300   # USD
 offshore_sell    = 5000   # USD  onshore × 1.5, ceil to 100
