@@ -189,7 +189,7 @@ def normalize_job_code(search_term: str) -> str:
 def find_project_folder(search_term: str) -> list[tuple[Path, int]]:
     """Search for project folders matching the search term.
 
-    Searches in @rfqs/<year>/ for years from current year down to 2023.
+    Searches in @rfqs/<year>/ for years from current year down to 2020.
     Returns list of (folder_path, year) tuples for folders starting with search_term.
     """
     search_term = normalize_job_code(search_term)
@@ -201,7 +201,7 @@ def find_project_folder(search_term: str) -> list[tuple[Path, int]]:
     matches = []
     current_year = datetime.now().year
 
-    for year in range(current_year, 2022, -1):  # Down to 2023
+    for year in range(current_year, 2019, -1):  # Down to 2020
         year_path = rfqs_path / str(year)
         if not year_path.exists():
             continue
