@@ -19,7 +19,17 @@ class Item:
     depends_on: list[str] = field(default_factory=list)
     fixed_start: int | None = None  # [start: WK15] → 14 (0-based); floors scheduling
     start_week: int = 0  # computed by _compute_schedule
-    sync_rank: int = 0   # [sync] or [sync:N] — back-schedule to arrive with Nth longest item (0 = not synced)
+    # [sync] / [sync:N] / [sync: Item Name] — back-schedule to arrive alongside another item,
+    # rather than starting in parallel at the phase's own start week like every other item does
+    # by default. Preferred form is [sync: Item Name] (same name-reference model as [after:]) --
+    # bare [sync] still means "sync with the longest item" (sync_rank=1) and [sync:N] still means
+    # "sync with the Nth-longest" (legacy, 2026-11-28: a number is an abstract, fragile reference
+    # -- silently points at a different item if one gets added/reordered later -- so the by-name
+    # form is what new schedules should use; the numeric form stays supported for old files).
+    # Exactly one of sync_rank/sync_target is ever set for a synced item; sync_rank == 0 and
+    # sync_target is None together mean "not synced" (the common case, parallel start).
+    sync_rank: int = 0
+    sync_target: str | None = None
     air: bool = False    # [air] — air freight; shown in orange to flag higher cost
 
 
@@ -62,7 +72,7 @@ _AFTER_RE       = re.compile(r"\[after:\s*([^\]]+)\]", re.IGNORECASE)
 _PHASE_START_RE = re.compile(r"\[start:\s*(?:WK)?(\d+)\]", re.IGNORECASE)
 _START_RE       = re.compile(r"^start:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 _AIR_RE         = re.compile(r"\[air\]", re.IGNORECASE)
-_SYNC_RE        = re.compile(r"\[sync(?::(\d+))?\]", re.IGNORECASE)
+_SYNC_RE        = re.compile(r"\[sync(?::\s*([^\]]+))?\]", re.IGNORECASE)
 
 
 def parse_schedule(md_text: str) -> Schedule:
@@ -126,8 +136,16 @@ def parse_schedule(md_text: str) -> Schedule:
             if air_m:
                 text = (text[: air_m.start()] + text[air_m.end():]).strip()
             sync_m = _SYNC_RE.search(text)
-            sync_rank = int(sync_m.group(1)) if sync_m and sync_m.group(1) else (1 if sync_m else 0)
+            sync_rank = 0
+            sync_target: str | None = None
             if sync_m:
+                raw = sync_m.group(1)
+                if raw is None:
+                    sync_rank = 1  # bare [sync] -> the longest item in this phase
+                elif raw.strip().isdigit():
+                    sync_rank = int(raw.strip())  # legacy [sync:N] -> the Nth-longest item
+                else:
+                    sync_target = raw.strip()  # [sync: Item Name] -> that item/phase, by name
                 text = (text[: sync_m.start()] + text[sync_m.end():]).strip()
 
             m2 = _LEAD_RANGE_RE.search(text)
@@ -151,7 +169,8 @@ def parse_schedule(md_text: str) -> Schedule:
             current_phase.items.append(
                 Item(name=name, lead_min=lead_min, lead_max=lead_max,
                      origin=origin, freight_weeks_min=fmin, freight_weeks=fmax,
-                     depends_on=item_deps, fixed_start=item_fixed_start, sync_rank=sync_rank, air=air)
+                     depends_on=item_deps, fixed_start=item_fixed_start,
+                     sync_rank=sync_rank, sync_target=sync_target, air=air)
             )
 
     return Schedule(project_name=project_name, start_date=start_date, phases=phases)
@@ -191,7 +210,7 @@ def _compute_schedule(phases: list[Phase]) -> None:
 
         # Pass 1: compute start weeks for non-sync items
         for item in phase.items:
-            if item.is_milestone or item.sync_rank > 0:
+            if item.is_milestone or item.sync_rank > 0 or item.sync_target is not None:
                 continue
             if item.depends_on:
                 dep_start = max((_dep_end(d) for d in item.depends_on), default=phase.start_week)
@@ -207,14 +226,20 @@ def _compute_schedule(phases: list[Phase]) -> None:
             else:
                 item.start_week = dep_start
 
-        # Pass 2: back-schedule sync items to the Nth longest non-sync delivery
-        non_sync = [it for it in phase.items if not it.is_milestone and it.sync_rank == 0]
+        # Pass 2: back-schedule sync items -- either to a NAMED item/phase (sync_target, resolved
+        # via the same _dep_end lookup [after:] itself uses -- any already-processed item or
+        # phase, by name), or to the Nth-longest non-sync delivery in this phase (legacy
+        # sync_rank, kept for files written before the by-name form existed).
+        non_sync = [it for it in phase.items if not it.is_milestone and it.sync_rank == 0 and it.sync_target is None]
         sorted_deliveries = sorted((_item_delivery(it) for it in non_sync), reverse=True)
         for item in phase.items:
-            if item.is_milestone or item.sync_rank == 0:
+            if item.is_milestone or (item.sync_rank == 0 and item.sync_target is None):
                 continue
-            idx = min(item.sync_rank - 1, len(sorted_deliveries) - 1) if sorted_deliveries else 0
-            target = sorted_deliveries[idx] if sorted_deliveries else phase.start_week
+            if item.sync_target is not None:
+                target = _dep_end(item.sync_target)
+            else:
+                idx = min(item.sync_rank - 1, len(sorted_deliveries) - 1) if sorted_deliveries else 0
+                target = sorted_deliveries[idx] if sorted_deliveries else phase.start_week
             item.start_week = max(phase.start_week, target - item.lead_max - item.freight_weeks)
 
         phase.end_week = max(
