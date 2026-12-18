@@ -1621,6 +1621,20 @@ def _calc_seatrium(day: float, mode: str) -> dict:
         return {"day": int(day), "ot": ot, "standby": standby}
 
 
+# JEN Engineer only -- direct instruction, 2026-12-07: not meaningful for a Specialist's day
+# rate, which is priced as a package rather than something ever billed by the hour. Ceil (not
+# round-to-nearest) is load-bearing: day rate 925 / 10 hrs = 92.5, exactly on a nearest-5 tie --
+# rounding DOWN there (e.g. day rate 923 -> 92.3 -> nearest-5 90) would let hourly x shift hours
+# undershoot the day rate, which the day rate is supposed to be the floor for. Ceiling guarantees
+# normal_hourly x shift_hours is never less than day rate, for any day rate. Also keeps the
+# cross-language tallying this whole rates investigation was about -- math.ceil/Math.ceil agree
+# on every input, unlike Python's round() (banker's rounding) vs JS's Math.round() (always up on
+# .5), which would silently disagree at exactly these tie values if we'd used round-to-nearest.
+def _calc_normal_hourly(day: float, mode: str) -> int:
+    hours = 10 if mode == "onshore" else 12
+    return _ceil_to(day / hours, 5)
+
+
 def _print_rate_rows(rows: list[tuple[str, object, str | None]], indent: int = 4) -> None:
     pad = " " * indent
     w = max(len(k) for k, *_ in rows)
@@ -1636,12 +1650,17 @@ def _print_std_section(mode: str, rates: dict, designation: str) -> None:
     hourly = f"{round(rates['day'] / hours, 1):g}/hr"
     click.echo(f"{label}  ·  {designation}  ({desc})")
     click.echo()
-    _print_rate_rows([
-        ("Day Rate",  rates["day"],     hourly),
+    rows: list[tuple[str, object, str | None]] = [("Day Rate", rates["day"], hourly)]
+    # JEN Engineer only (see _calc_normal_hourly's own comment for why) -- absent for specialist
+    # tiers, which never set this key.
+    if "normal_hourly" in rates:
+        rows.append(("Normal/hr", rates["normal_hourly"], None))
+    rows += [
         ("OT/hr",     rates["ot"],      "×4/3"),
         ("Sun/PH/hr", rates["sun_ph"],  None),
         ("Standby",   rates["standby"], None),
-    ])
+    ]
+    _print_rate_rows(rows)
     click.echo()
 
 
@@ -1652,10 +1671,16 @@ def _print_seatrium_section(mode: str, rates: dict, designation: str, usd_rate: 
     hourly = f"{round(rates['day'] / hours, 1):g}/hr"
     click.echo(f"{label}  ·  {designation}  ({desc})")
     click.echo()
+    # JEN Engineer only (see _calc_normal_hourly's own comment for why) -- absent for specialist
+    # tiers, which never set this key.
+    normal_row: list[tuple[str, object, str | None]] = (
+        [("Normal/hr", rates["normal_hourly"], None)] if "normal_hourly" in rates else []
+    )
     if mode == "onshore":
         ph_hourly = f"{_ceil_to(rates['sun_ph_day'] / hours, 5)}/hr"
         rows: list[tuple[str, object, str | None]] = [
             ("Day Rate",        rates["day"],         hourly),
+            *normal_row,
             ("OT/hr",           rates["ot"],          "×3/2"),
             ("Sun/PH Day Rate", rates["sun_ph_day"],  ph_hourly),
             ("Sun/PH hr",       rates["sun_ph"],      None),
@@ -1664,14 +1689,32 @@ def _print_seatrium_section(mode: str, rates: dict, designation: str, usd_rate: 
     else:
         rows = [
             ("Day Rate", rates["day"],     hourly),
+            *normal_row,
             ("OT/hr",    rates["ot"],      "×3/2"),
             ("Standby",  rates["standby"], None),
         ]
     if usd_rate:
+        # USD column must be self-consistent with hote's own rate-sheet autofill, which applies
+        # these exact percentage formulas flat to whatever Day Rate figure is typed -- no further
+        # FX step. Converting each row independently from SGD (the old approach) rounds every
+        # field separately and drifts from that flat math (confirmed 2026-12-04: SGD 3,400 onshore
+        # standard gave OT/Standby/Sun-PH-Day of 400/2,100/3,800 that way, vs hote's 390/2,080/3,900
+        # when 2,600 was typed into hote directly). Converting only the Day Rate, then re-running
+        # _calc_seatrium on that USD figure, reproduces hote's numbers exactly -- so copying this
+        # column's Day Rate into hote and letting hote autofill the rest always tallies.
+        usd_day = _ceil_to(rates["day"] / usd_rate, 100)
+        usd_rates = _calc_seatrium(usd_day, mode)
+        if "normal_hourly" in rates:
+            usd_rates["normal_hourly"] = _ceil_to(usd_day / hours, 5)
+        label_to_key = {
+            "Day Rate": "day", "OT/hr": "ot", "Standby": "standby",
+            "Sun/PH Day Rate": "sun_ph_day", "Sun/PH hr": "sun_ph", "Normal/hr": "normal_hourly",
+        }
+        usd_rows = {lbl: usd_rates[label_to_key[lbl]] for lbl, *_ in rows}
         w = max(len(r[0]) for r in rows)
         click.echo(f"    {'':>{w}}  {'SGD':>8}   {'USD':>8}")
         for lbl, sgd, note in rows:
-            usd = _ceil_to(sgd / usd_rate, 100)
+            usd = usd_rows[lbl]
             note_str = f"  ({note})" if note else ""
             click.echo(f"    {lbl:<{w}}  {_fmt_rate(sgd):>8}   {_fmt_rate(usd):>8}{note_str}")
     else:
@@ -1701,25 +1744,26 @@ def _fmt_date(d: "date") -> str:
 
 
 def _rates_for_currency(rates: dict, currency: str, usd_rate: float, usd_round: int) -> dict:
-    """Convert a specialist rates dict (always SGD-denominated — computed from
-    the tier's USD base rate x usd_rate) to USD if requested, using the same
-    formula _print_seatrium_section already uses for its SGD/USD display
-    columns. No-op for SGD (the native currency) or for JEN Engineer rates,
-    which are whatever the caller typed and have no separate SGD source to
-    convert from."""
+    """Convert a specialist rates dict (always SGD-denominated, from _calc_seatrium
+    -- the only caller feeds this one of those) to USD if requested. Converts
+    only the Day Rate, then re-runs _calc_seatrium flat on that USD figure for
+    the rest -- same reasoning as _print_seatrium_section's own USD column
+    (see its comment): converting every field independently from SGD rounds
+    each one separately and drifts from hote's flat-on-whatever's-typed
+    autofill, which is what these man-day-rates.md figures are meant to tally
+    with. No-op for SGD, the native currency."""
     if currency != "USD":
         return rates
-    converted = dict(rates)
-    for key in ("day", "ot", "standby", "sun_ph", "sun_ph_day"):
-        if key in converted:
-            converted[key] = _ceil_to(converted[key] / usd_rate, usd_round)
-    return converted
+    mode = "onshore" if "sun_ph_day" in rates else "offshore"
+    usd_day = _ceil_to(rates["day"] / usd_rate, usd_round)
+    return _calc_seatrium(usd_day, mode)
 
 
 def _md_legend() -> str:
     return "\n".join([
         "## Legend",
         "",
+        "- **Normal/hr**: Straight hourly rate (Day Rate ÷ shift hours) — JEN Engineer only",
         "- **OT/hr**: Overtime hourly rate",
         "- **Standby**: Day rate when engineer is on standby (not actively working)",
         "- **Mob**: Mobilisation — travel, accommodation and allowances to deploy an engineer to site",
@@ -1984,15 +2028,24 @@ def _md_onshore(
     meta = {
         "currency": currency, "usd_rate": usd_rate, "usd_round": usd_round,
     }
+    # Normal/hr is always a column (never conditionally added/omitted) -- a specialist tier's own
+    # row just shows "—" in it. Making the column's presence depend on which designation happened
+    # to create the table first would mean mixing a JEN row and a Specialist row in the same
+    # table produces a column-count mismatch on whichever row didn't define it (confirmed real
+    # bug, 2026-12-07, caught by testing a Specialist append into an already-JEN-seeded table).
+    normal_hourly = _fmt_rate(rates["normal_hourly"]) if "normal_hourly" in rates else "—"
+    header = "| Designation | Day Rate | Normal/hr | OT/hr | Standby | Sun/PH hr |"
+    align  = "|:---|---:|---:|---:|---:|---:|"
+    row = f"| {designation} | {_fmt_rate(day)} | {normal_hourly} | {_fmt_rate(ot)} | {_fmt_rate(standby)} | {_fmt_rate(sun_ph)} |"
     lines = [
         f"<!-- meta:onshore {json.dumps(meta, separators=(',', ':'))} -->",
         f"## Onshore Rates ({currency})",
         "",
         _MD_RATE_HEADING,
         "",
-        "| Designation | Day Rate | OT/hr | Standby | Sun/PH hr |",
-        "|:---|---:|---:|---:|---:|",
-        f"| {designation} | {_fmt_rate(day)} | {_fmt_rate(ot)} | {_fmt_rate(standby)} | {_fmt_rate(sun_ph)} |",
+        header,
+        align,
+        row,
         "",
         _MD_MOB_HEADING,
         "",
@@ -2027,15 +2080,21 @@ def _md_offshore(
     meta = {
         "currency": currency, "usd_rate": usd_rate, "usd_round": usd_round,
     }
+    # Normal/hr is always a column -- see _md_onshore's own comment for why it's never
+    # conditionally added/omitted (a specialist tier's row just shows "—" in it).
+    normal_hourly = _fmt_rate(rates["normal_hourly"]) if "normal_hourly" in rates else "—"
+    header = "| Designation | Day Rate | Normal/hr | OT/hr | Standby |"
+    align  = "|:---|---:|---:|---:|---:|"
+    row = f"| {designation} | {_fmt_rate(day)} | {normal_hourly} | {_fmt_rate(ot)} | {_fmt_rate(standby)} |"
     lines = [
         f"<!-- meta:offshore {json.dumps(meta, separators=(',', ':'))} -->",
         f"## Offshore Rates ({currency})",
         "",
         _MD_RATE_HEADING,
         "",
-        "| Designation | Day Rate | OT/hr | Standby |",
-        "|:---|---:|---:|---:|",
-        f"| {designation} | {_fmt_rate(day)} | {_fmt_rate(ot)} | {_fmt_rate(standby)} |",
+        header,
+        align,
+        row,
         "",
         _MD_MOB_HEADING,
         "",
@@ -2272,14 +2331,16 @@ def rate_cmd(
                         ),
                     )
                 else:
+                    # Normal/hr is always a column (see _md_onshore's own comment) -- a
+                    # specialist's own row has no such value, shown as "—".
                     if mode == "onshore":
                         sun_ph = md_rates.get("sun_ph", "—")
                         row = (f"| {designation} |"
-                               f" {_fmt_rate(md_rates['day'])} | {_fmt_rate(md_rates['ot'])} |"
+                               f" {_fmt_rate(md_rates['day'])} | — | {_fmt_rate(md_rates['ot'])} |"
                                f" {_fmt_rate(md_rates['standby'])} | {_fmt_rate(sun_ph)} |")
                     else:
                         row = (f"| {designation} |"
-                               f" {_fmt_rate(md_rates['day'])} | {_fmt_rate(md_rates['ot'])} |"
+                               f" {_fmt_rate(md_rates['day'])} | — | {_fmt_rate(md_rates['ot'])} |"
                                f" {_fmt_rate(md_rates['standby'])} |")
                     if _upsert_rate_row(mode, designation, row):
                         click.echo(f"  → {_MD_FILE}  [{mode}: {designation}]")
@@ -2303,9 +2364,11 @@ def rate_cmd(
             continue
         if special:
             rates = _calc_standard(day, mode)
+            rates["normal_hourly"] = _calc_normal_hourly(day, mode)
             _print_std_section(mode, rates, "JEN Engineer")
         else:
             rates = _calc_seatrium(day, mode)
+            rates["normal_hourly"] = _calc_normal_hourly(day, mode)
             _print_seatrium_section(mode, rates, "JEN Engineer")
         if write_md:
             currency = _resolve_md_currency(mode, md_currency)
@@ -2324,11 +2387,13 @@ def rate_cmd(
                 if mode == "onshore":
                     sun_ph = rates.get("sun_ph", "—")
                     row = (f"| JEN Engineer |"
-                           f" {_fmt_rate(rates['day'])} | {_fmt_rate(rates['ot'])} |"
+                           f" {_fmt_rate(rates['day'])} | {_fmt_rate(rates['normal_hourly'])} |"
+                           f" {_fmt_rate(rates['ot'])} |"
                            f" {_fmt_rate(rates['standby'])} | {_fmt_rate(sun_ph)} |")
                 else:
                     row = (f"| JEN Engineer |"
-                           f" {_fmt_rate(rates['day'])} | {_fmt_rate(rates['ot'])} |"
+                           f" {_fmt_rate(rates['day'])} | {_fmt_rate(rates['normal_hourly'])} |"
+                           f" {_fmt_rate(rates['ot'])} |"
                            f" {_fmt_rate(rates['standby'])} |")
                 _upsert_rate_row(mode, "JEN Engineer", row)
                 click.echo(f"  → {_MD_FILE}  [{mode}: JEN Engineer]")
