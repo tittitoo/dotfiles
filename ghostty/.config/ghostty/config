@@ -47,6 +47,10 @@ macos-titlebar-style = tabs
 macos-titlebar-proxy-icon = hidden
 macos-option-as-alt = true
 
+# Disabling this works around a rendering lag bug on macOS Tahoe where
+# keystrokes are captured on time but the screen redraw stutters behind them
+macos-secure-input-indication = false
+
 # Adjust cursor color
 cursor-invert-fg-bg = true
 
